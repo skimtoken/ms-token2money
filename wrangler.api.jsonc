@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ms-token2money-api",
+  "main": "api-worker/index.ts",
+  "compatibility_date": "2024-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "placement": { "mode": "smart" },
+  // Web SPA bundle served directly by Worker static assets
+  "assets": {
+    "directory": "./frontend/dist",
+    "binding": "ASSETS",
+    "html_handling": "none"
+  },
+  "hyperdrive": [
+    // Production Hyperdrive binding to skimtoken database (198.44.171.204 PG16)
+    { "binding": "DB", "id": "1fb4df4597404118ac2bbf8f3eb810d2" }
+  ],
+  "observability": {
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true
+    }
+  }
+}
