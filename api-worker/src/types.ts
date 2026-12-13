@@ -4,6 +4,8 @@ export interface Env {
   DB: string | Record<string, unknown>;
   DB_CACHE?: string | Record<string, unknown>;
   JWT_SECRET?: string;
+  GATEWAY_API_KEY?: string;
+  CORS_ALLOWED_ORIGINS?: string;
   ASSETS?: { fetch: (request: Request) => Promise<Response> };
 }
 
@@ -106,6 +108,7 @@ export interface PayoutRequest {
   tx_hash: string;
   status: 'pending' | 'approved' | 'processing' | 'completed' | 'rejected';
   reject_reason: string;
+  idempotency_key?: string | null;
   processed_at?: string | null;
   created_at: string;
   updated_at: string;

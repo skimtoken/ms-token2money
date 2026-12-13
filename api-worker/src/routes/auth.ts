@@ -2,7 +2,7 @@
 import { Env, User } from "../types";
 import { getDb } from "../db";
 import { hashPassword, verifyPassword, signJwt } from "../auth/crypto";
-import { getJwtSecret, getAuthUser, requireAuth } from "../auth/middleware";
+import { getJwtSecret, getAuthUser, requireAuth, AuthConfigError } from "../auth/middleware";
 import { uid, okResponse, errorResponse, json } from "../utils";
 
 export async function handleAuthRoutes(request: Request, env: Env, pathname: string): Promise<Response> {
@@ -12,10 +12,14 @@ export async function handleAuthRoutes(request: Request, env: Env, pathname: str
   // POST /api/auth/register
   if (method === "POST" && pathname === "/api/auth/register") {
     try {
-      const body = (await request.json()) as { email?: string; password?: string; nickname?: string };
-      const email = body.email?.trim().toLowerCase();
-      const password = body.password?.trim();
-      const nickname = body.nickname?.trim() || email?.split("@")[0] || "Contributor";
+      const jwtSecret = getJwtSecret(env);
+      const body = (await request.json()) as Record<string, unknown>;
+      const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+      const password = typeof body?.password === "string" ? body.password.trim() : "";
+      const nickname =
+        typeof body?.nickname === "string" && body.nickname.trim()
+          ? body.nickname.trim()
+          : email?.split("@")[0] || "Contributor";
 
       if (!email || !email.includes("@")) {
         return errorResponse("Please provide a valid email address.", 400);
@@ -55,7 +59,7 @@ export async function handleAuthRoutes(request: Request, env: Env, pathname: str
           exp: Math.floor(Date.now() / 1000) + 86400 * 30, // 30 days
           iat: Math.floor(Date.now() / 1000),
         },
-        getJwtSecret(env)
+        jwtSecret
       );
 
       const headers = new Headers();
@@ -78,6 +82,8 @@ export async function handleAuthRoutes(request: Request, env: Env, pathname: str
         headers
       );
     } catch (err) {
+      if (err instanceof AuthConfigError) throw err;
+      if (err instanceof SyntaxError) return errorResponse("Invalid JSON request body.", 400);
       return errorResponse("Registration failed: " + (err as Error).message, 500);
     }
   }
@@ -85,9 +91,10 @@ export async function handleAuthRoutes(request: Request, env: Env, pathname: str
   // POST /api/auth/login
   if (method === "POST" && pathname === "/api/auth/login") {
     try {
-      const body = (await request.json()) as { email?: string; password?: string };
-      const email = body.email?.trim().toLowerCase();
-      const password = body.password?.trim();
+      const jwtSecret = getJwtSecret(env);
+      const body = (await request.json()) as Record<string, unknown>;
+      const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+      const password = typeof body?.password === "string" ? body.password.trim() : "";
 
       if (!email || !password) {
         return errorResponse("Email and password are required.", 400);
@@ -119,7 +126,7 @@ export async function handleAuthRoutes(request: Request, env: Env, pathname: str
           exp: Math.floor(Date.now() / 1000) + 86400 * 30,
           iat: Math.floor(Date.now() / 1000),
         },
-        getJwtSecret(env)
+        jwtSecret
       );
 
       const headers = new Headers();
@@ -142,6 +149,8 @@ export async function handleAuthRoutes(request: Request, env: Env, pathname: str
         headers
       );
     } catch (err) {
+      if (err instanceof AuthConfigError) throw err;
+      if (err instanceof SyntaxError) return errorResponse("Invalid JSON request body.", 400);
       return errorResponse("Login failed: " + (err as Error).message, 500);
     }
   }
@@ -156,6 +165,9 @@ export async function handleAuthRoutes(request: Request, env: Env, pathname: str
     const users = (await sql`SELECT id, email, nickname, role, status, created_at FROM t2m_users WHERE id = ${claims.sub} LIMIT 1`) as unknown as User[];
     if (users.length === 0) {
       return errorResponse("User not found", 404);
+    }
+    if (users[0].status === "suspended") {
+      return errorResponse("Your account has been suspended.", 403, "ACCOUNT_SUSPENDED");
     }
 
     const balances = await sql`SELECT * FROM t2m_user_balances WHERE user_id = ${claims.sub} LIMIT 1`;

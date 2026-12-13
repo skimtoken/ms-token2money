@@ -62,11 +62,28 @@ export async function hashPassword(password: string, customSalt?: string): Promi
 }
 
 /**
+ * Constant-time string comparison for fixed-format hashes and tokens.
+ */
+export function timingSafeEqual(a: string, b: string): boolean {
+  const bytesA = encoder.encode(a);
+  const bytesB = encoder.encode(b);
+  if (bytesA.length !== bytesB.length || bytesA.length === 0) {
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < bytesA.length; i++) {
+    diff |= bytesA[i] ^ bytesB[i];
+  }
+  return diff === 0;
+}
+
+/**
  * Verify a plain password against stored hash & salt.
  */
 export async function verifyPassword(password: string, storedHash: string, storedSalt: string): Promise<boolean> {
+  if (!storedHash || !storedSalt) return false;
   const { hash } = await hashPassword(password, storedSalt);
-  return hash === storedHash;
+  return timingSafeEqual(hash, storedHash);
 }
 
 /**
@@ -97,10 +114,15 @@ export async function signJwt(payload: Record<string, unknown>, secretKey: strin
  */
 export async function verifyJwt(token: string, secretKey: string): Promise<AuthClaims | null> {
   try {
+    if (!token || !secretKey) return null;
     const parts = token.split('.');
-    if (parts.length !== 3) return null;
+    if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) return null;
 
     const [headerB64, payloadB64, signatureB64] = parts;
+    const headerJson = decoder.decode(b64urlDecode(headerB64));
+    const header = JSON.parse(headerJson) as { alg?: unknown; typ?: unknown };
+    if (header.alg !== 'HS256') return null;
+
     const dataToSign = `${headerB64}.${payloadB64}`;
 
     const key = await crypto.subtle.importKey(
@@ -118,13 +140,21 @@ export async function verifyJwt(token: string, secretKey: string): Promise<AuthC
     const payloadJson = decoder.decode(b64urlDecode(payloadB64));
     const payload = JSON.parse(payloadJson) as AuthClaims;
 
-    // Check expiration
-    if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) {
+    if (typeof payload.sub !== 'string' || !payload.sub) {
+      return null;
+    }
+
+    // Require valid, unexpired numeric exp claim
+    if (
+      typeof payload.exp !== 'number' ||
+      !Number.isFinite(payload.exp) ||
+      payload.exp < Math.floor(Date.now() / 1000)
+    ) {
       return null;
     }
 
     return payload;
-  } catch (err) {
+  } catch {
     return null;
   }
 }

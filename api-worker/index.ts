@@ -1,6 +1,8 @@
 // Token2Money Cloudflare Worker Entrypoint
 import { Env } from "./src/types";
-import { getCorsHeaders, json, errorResponse } from "./src/utils";
+import { AuthConfigError } from "./src/auth/middleware";
+import { applyCorsToResponse, buildStrictCorsHeaders, resolveAllowedCorsOrigin } from "./src/cors";
+import { json, errorResponse } from "./src/utils";
 import { handleAuthRoutes } from "./src/routes/auth";
 import { handleWalletRoutes } from "./src/routes/wallets";
 import { handleKeysRoutes } from "./src/routes/keys";
@@ -13,25 +15,18 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const pathname = url.pathname;
-    const cors = getCorsHeaders(request);
 
-    // 1. CORS Preflight
+    // 1. Strict CORS Preflight
     if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: cors });
+      const reqOrigin = request.headers.get("Origin");
+      const allowedOrigin = resolveAllowedCorsOrigin(reqOrigin, env);
+      if (reqOrigin && !allowedOrigin) {
+        return errorResponse("Origin not allowed", 403, "FORBIDDEN_ORIGIN", { Vary: "Origin" });
+      }
+      return new Response(null, { status: 204, headers: buildStrictCorsHeaders(request, env) });
     }
 
-    // Helper to wrap response with CORS headers
-    const withCors = (res: Response): Response => {
-      const h = new Headers(res.headers);
-      cors.forEach((v, k) => {
-        if (!h.has(k)) h.set(k, v);
-      });
-      return new Response(res.body, {
-        status: res.status,
-        statusText: res.statusText,
-        headers: h,
-      });
-    };
+    const withCors = (res: Response): Response => applyCorsToResponse(res, request, env);
 
     try {
       // 2. Health check
@@ -97,12 +92,16 @@ export default {
         })
       );
     } catch (err: any) {
-      console.error("Worker unhandled error:", err);
       if (err instanceof Response) {
         return withCors(err);
       }
+      if (err instanceof AuthConfigError) {
+        console.error("Worker auth configuration error:", err.message);
+        return withCors(errorResponse(err.message, err.status, err.code));
+      }
+      console.error("Worker unhandled error:", err);
       return withCors(
-        errorResponse(err.message || "Internal Server Error", 500, "INTERNAL_ERROR")
+        errorResponse(err?.message || "Internal Server Error", 500, "INTERNAL_ERROR")
       );
     }
   },

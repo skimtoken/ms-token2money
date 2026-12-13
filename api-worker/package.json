@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "predeploy": "tsc --noEmit",
+    "test": "node --import ./test/ts-register.mjs --test test/*.test.ts"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "4.20250109.0",

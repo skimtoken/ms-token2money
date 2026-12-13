@@ -1,6 +1,7 @@
 // OpenAI-compatible Gateway Proxy & Key Pool Dispatcher
 import { Env } from "../types";
 import { getDb } from "../db";
+import { requireGatewayAuth } from "../auth/middleware";
 import { selectKeyFromPool, reportKeyFailure } from "../services/pool-scheduler";
 import { recordUsageAndReward } from "../services/accounting";
 import { json, errorResponse } from "../utils";
@@ -55,6 +56,8 @@ export async function handleGatewayRoutes(
 
   // POST /v1/chat/completions
   if (method === "POST" && (pathname === "/v1/chat/completions" || pathname === "/api/v1/chat/completions")) {
+    await requireGatewayAuth(request, env);
+
     let bodyText = "";
     try {
       bodyText = await request.text();
@@ -62,14 +65,19 @@ export async function handleGatewayRoutes(
       return errorResponse("Invalid request body", 400);
     }
 
-    let body: any;
+    let body: Record<string, unknown>;
     try {
-      body = JSON.parse(bodyText);
+      const parsed = JSON.parse(bodyText);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return errorResponse("Request body must be a JSON object", 400);
+      }
+      body = parsed as Record<string, unknown>;
     } catch {
       return errorResponse("Request body must be valid JSON", 400);
     }
 
-    const model = body.model || "gpt-4o-mini";
+    const model =
+      typeof body.model === "string" && body.model.trim() ? body.model.trim() : "gpt-4o-mini";
     const provider = detectProvider(model);
     const isStream = Boolean(body.stream);
 
@@ -159,7 +167,6 @@ export async function handleGatewayRoutes(
               "Content-Type": "text/event-stream; charset=utf-8",
               "Cache-Control": "no-cache",
               "Connection": "keep-alive",
-              "Access-Control-Allow-Origin": "*",
             },
           });
         }
@@ -194,7 +201,6 @@ export async function handleGatewayRoutes(
           status: upstreamRes.status,
           headers: {
             "Content-Type": "application/json; charset=utf-8",
-            "Access-Control-Allow-Origin": "*",
           },
         });
       } catch (fetchErr) {

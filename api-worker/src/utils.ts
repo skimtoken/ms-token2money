@@ -1,3 +1,6 @@
+import { buildStrictCorsHeaders } from "./cors";
+import { Env } from "./types";
+
 // Token2Money utility functions
 
 export function uid(prefix: string = ''): string {
@@ -22,15 +25,8 @@ export function maskApiKey(key: string): string {
   return `${prefix}...${suffix}`;
 }
 
-export function getCorsHeaders(request: Request): Headers {
-  const origin = request.headers.get('Origin') || '*';
-  const headers = new Headers();
-  headers.set('Access-Control-Allow-Origin', origin);
-  headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS, PATCH');
-  headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, Baggage, Sentry-Trace');
-  headers.set('Access-Control-Allow-Credentials', 'true');
-  headers.set('Access-Control-Max-Age', '86400');
-  return headers;
+export function getCorsHeaders(request: Request, env?: Env): Headers {
+  return buildStrictCorsHeaders(request, env);
 }
 
 export function json(data: unknown, status = 200, extraHeaders?: HeadersInit): Response {

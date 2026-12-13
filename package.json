@@ -6,6 +6,8 @@
   "scripts": {
     "build:frontend": "cd frontend && npm run build",
     "typecheck:worker": "cd api-worker && npm run typecheck",
+    "predeploy": "cd api-worker && npm run predeploy",
+    "test": "cd api-worker && npm test",
     "build": "npm run build:frontend && npm run typecheck:worker",
     "deploy": "wrangler deploy --config wrangler.api.jsonc"
   },
