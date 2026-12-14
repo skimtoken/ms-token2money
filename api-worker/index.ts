@@ -72,6 +72,10 @@ export default {
         return withCors(await handleGatewayRoutes(request, env, pathname, ctx));
       }
 
+      if (pathname.startsWith("/api/")) {
+        return withCors(errorResponse("Not Found", 404));
+      }
+
       // 5. Static Assets / SPA Fallback
       if (env.ASSETS) {
         let assetRes = await env.ASSETS.fetch(request);

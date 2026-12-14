@@ -90,8 +90,10 @@ export async function handleStatsRoutes(
   // GET /api/stats/usage-logs
   if (method === "GET" && pathname === "/api/stats/usage-logs") {
     const url = new URL(request.url);
-    const page = Math.max(1, parseInt(url.searchParams.get("page") || "1"));
-    const limit = Math.min(100, Math.max(1, parseInt(url.searchParams.get("limit") || "20")));
+    const parsedPage = parseInt(url.searchParams.get("page") || "1", 10);
+    const parsedLimit = parseInt(url.searchParams.get("limit") || "20", 10);
+    const page = Math.max(1, Number.isFinite(parsedPage) ? parsedPage : 1);
+    const limit = Math.min(100, Math.max(1, Number.isFinite(parsedLimit) ? parsedLimit : 20));
     const offset = (page - 1) * limit;
 
     const logs = await sql`
@@ -121,7 +123,8 @@ export async function handleStatsRoutes(
   // GET /api/stats/chart
   if (method === "GET" && pathname === "/api/stats/chart") {
     const url = new URL(request.url);
-    const days = Math.min(90, Math.max(7, parseInt(url.searchParams.get("days") || "14")));
+    const parsedDays = parseInt(url.searchParams.get("days") || "14", 10);
+    const days = Math.min(90, Math.max(7, Number.isFinite(parsedDays) ? parsedDays : 14));
 
     const series = await sql`
       SELECT 

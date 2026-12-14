@@ -78,6 +78,24 @@ export function timingSafeEqual(a: string, b: string): boolean {
 }
 
 /**
+ * Constant-time comparison via SHA-256 digests so secret lengths are not leaked.
+ */
+export async function timingSafeEqualDigest(a: string, b: string): Promise<boolean> {
+  if (!a || !b) return false;
+  const [digestA, digestB] = await Promise.all([
+    crypto.subtle.digest('SHA-256', encoder.encode(a)),
+    crypto.subtle.digest('SHA-256', encoder.encode(b)),
+  ]);
+  const bytesA = new Uint8Array(digestA);
+  const bytesB = new Uint8Array(digestB);
+  let diff = 0;
+  for (let i = 0; i < bytesA.length; i++) {
+    diff |= bytesA[i] ^ bytesB[i];
+  }
+  return diff === 0;
+}
+
+/**
  * Verify a plain password against stored hash & salt.
  */
 export async function verifyPassword(password: string, storedHash: string, storedSalt: string): Promise<boolean> {

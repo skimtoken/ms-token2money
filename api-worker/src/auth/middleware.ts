@@ -1,6 +1,6 @@
 import { Env, AuthClaims } from "../types";
 import { getDb } from "../db";
-import { verifyJwt, timingSafeEqual } from "./crypto";
+import { verifyJwt, timingSafeEqualDigest } from "./crypto";
 import { errorResponse, getCorsHeaders } from "../utils";
 
 const MIN_JWT_SECRET_LENGTH = 32;
@@ -73,15 +73,29 @@ export async function getAuthUser(request: Request, env: Env): Promise<AuthClaim
 
 export async function requireAuth(request: Request, env: Env): Promise<AuthClaims> {
   const user = await getAuthUser(request, env);
+  const cors = getCorsHeaders(request, env);
   if (!user) {
-    const cors = getCorsHeaders(request, env);
     throw errorResponse("Unauthorized. Please log in first.", 401, "UNAUTHORIZED", cors);
   }
-  return user;
+
+  const sql = getDb(env);
+  const rows = (await sql`
+    SELECT id, email, role, status FROM t2m_users WHERE id = ${user.sub} LIMIT 1
+  `) as unknown as Array<{ id: string; email?: string; role: string; status: string }>;
+
+  if (rows.length === 0 || rows[0].status !== "active") {
+    throw errorResponse("Unauthorized. Account is inactive or not found.", 401, "UNAUTHORIZED", cors);
+  }
+
+  return {
+    ...user,
+    email: rows[0].email ?? user.email,
+    role: rows[0].role ?? user.role,
+  };
 }
 
 /**
- * Authenticate callers to /v1/chat/completions (Bearer JWT of an active user, or configured GATEWAY_API_KEY).
+ * Authenticate callers to /v1/chat/completions (GATEWAY_API_KEY or active user JWT with pool quota/key).
  */
 export async function requireGatewayAuth(
   request: Request,
@@ -96,7 +110,7 @@ export async function requireGatewayAuth(
   }
 
   const configuredKey = typeof env.GATEWAY_API_KEY === "string" ? env.GATEWAY_API_KEY.trim() : "";
-  if (configuredKey.length >= MIN_JWT_SECRET_LENGTH && timingSafeEqual(token, configuredKey)) {
+  if (configuredKey.length >= MIN_JWT_SECRET_LENGTH && (await timingSafeEqualDigest(token, configuredKey))) {
     return { authType: "gateway_key", userId: "gateway_key" };
   }
 
@@ -107,11 +121,38 @@ export async function requireGatewayAuth(
 
   const sql = getDb(env);
   const rows = (await sql`
-    SELECT id, status FROM t2m_users WHERE id = ${claims.sub} LIMIT 1
-  `) as unknown as Array<{ id: string; status: string }>;
+    SELECT id, role, status FROM t2m_users WHERE id = ${claims.sub} LIMIT 1
+  `) as unknown as Array<{ id: string; role: string; status: string }>;
 
   if (rows.length === 0 || rows[0].status !== "active") {
     throw errorResponse("Unauthorized. Account is inactive or not found.", 401, "UNAUTHORIZED", cors);
+  }
+
+  if (rows[0].role !== "admin") {
+    const quotaRows = (await sql`
+      SELECT
+        EXISTS(
+          SELECT 1 FROM t2m_provider_keys
+          WHERE user_id = ${rows[0].id}
+            AND status = 'active'
+            AND (quota_limit_usd <= 0 OR quota_used_usd < quota_limit_usd)
+        ) AS has_active_key,
+        COALESCE(
+          (SELECT available_balance_usd FROM t2m_user_balances WHERE user_id = ${rows[0].id} LIMIT 1),
+          0
+        ) AS available_balance_usd
+    `) as unknown as Array<{ has_active_key: boolean; available_balance_usd: string | number }>;
+
+    const hasActiveKey = Boolean(quotaRows[0]?.has_active_key);
+    const availableBalance = Number(quotaRows[0]?.available_balance_usd ?? 0);
+    if (!hasActiveKey && (!Number.isFinite(availableBalance) || availableBalance <= 0)) {
+      throw errorResponse(
+        "Forbidden. Active contributed key or positive balance required to invoke gateway.",
+        403,
+        "INSUFFICIENT_QUOTA",
+        cors
+      );
+    }
   }
 
   return { authType: "jwt", userId: rows[0].id };

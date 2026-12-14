@@ -5,6 +5,9 @@ import { requireGatewayAuth } from "../auth/middleware";
 import { selectKeyFromPool, reportKeyFailure } from "../services/pool-scheduler";
 import { recordUsageAndReward } from "../services/accounting";
 import { json, errorResponse } from "../utils";
+import { validateSafeUpstreamBaseUrl, UrlSafetyError } from "../url-safety";
+
+const MAX_GATEWAY_BODY_BYTES = 2 * 1024 * 1024;
 
 function detectProvider(model: string): string {
   const m = model.toLowerCase();
@@ -65,6 +68,10 @@ export async function handleGatewayRoutes(
       return errorResponse("Invalid request body", 400);
     }
 
+    if (new TextEncoder().encode(bodyText).byteLength > MAX_GATEWAY_BODY_BYTES) {
+      return errorResponse("Request body exceeds 2 MiB limit", 413, "PAYLOAD_TOO_LARGE");
+    }
+
     let body: Record<string, unknown>;
     try {
       const parsed = JSON.parse(bodyText);
@@ -81,9 +88,10 @@ export async function handleGatewayRoutes(
     const provider = detectProvider(model);
     const isStream = Boolean(body.stream);
 
-    // Try up to 2 keys (failover)
+    // Try up to 2 distinct keys (failover)
+    const triedKeyIds: string[] = [];
     for (let attempt = 0; attempt < 2; attempt++) {
-      const selected = await selectKeyFromPool(env, provider, model);
+      const selected = await selectKeyFromPool(env, provider, model, triedKeyIds);
       if (!selected) {
         return json(
           {
@@ -98,18 +106,20 @@ export async function handleGatewayRoutes(
       }
 
       const { key, apiKey } = selected;
+      triedKeyIds.push(key.id);
       const startTime = Date.now();
 
       try {
-        let upstreamUrl = key.base_url?.trim() || "";
-        if (!upstreamUrl) {
+        const rawBaseUrl = key.base_url?.trim() || "";
+        let upstreamUrl = "";
+        if (!rawBaseUrl) {
           if (provider === "openai") upstreamUrl = "https://api.openai.com/v1/chat/completions";
           else if (provider === "deepseek") upstreamUrl = "https://api.deepseek.com/v1/chat/completions";
           else if (provider === "groq") upstreamUrl = "https://api.groq.com/openai/v1/chat/completions";
           else if (provider === "openrouter") upstreamUrl = "https://openrouter.ai/api/v1/chat/completions";
           else upstreamUrl = "https://api.openai.com/v1/chat/completions";
         } else {
-          upstreamUrl = upstreamUrl.replace(/\/$/, "") + "/chat/completions";
+          upstreamUrl = validateSafeUpstreamBaseUrl(rawBaseUrl) + "/chat/completions";
         }
 
         const upstreamHeaders: Record<string, string> = {
@@ -122,11 +132,17 @@ export async function handleGatewayRoutes(
           method: "POST",
           headers: upstreamHeaders,
           body: bodyText,
+          redirect: "manual",
         });
 
         const latencyMs = Date.now() - startTime;
 
-        // If upstream rejected key (401) or rate limited (429), report failure and try next key
+        // If upstream rejected key (401/403), rate limited (429), or attempted redirect (3xx), fail over
+        if (upstreamRes.status >= 300 && upstreamRes.status < 400) {
+          await upstreamRes.body?.cancel();
+          await reportKeyFailure(env, key.id, 502, `Unexpected upstream redirect (${upstreamRes.status})`);
+          continue;
+        }
         if (upstreamRes.status === 401 || upstreamRes.status === 403 || upstreamRes.status === 429) {
           const errText = await upstreamRes.text();
           await reportKeyFailure(env, key.id, upstreamRes.status, errText);
@@ -204,6 +220,10 @@ export async function handleGatewayRoutes(
           },
         });
       } catch (fetchErr) {
+        if (fetchErr instanceof UrlSafetyError) {
+          await reportKeyFailure(env, key.id, 403, fetchErr.message);
+          continue;
+        }
         console.error("Gateway upstream fetch error:", fetchErr);
         await reportKeyFailure(env, key.id, 502, (fetchErr as Error).message);
         continue;

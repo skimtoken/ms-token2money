@@ -112,6 +112,9 @@ export async function handleAuthRoutes(request: Request, env: Env, pathname: str
       if (user.status === "suspended") {
         return errorResponse("Your account has been suspended.", 403, "ACCOUNT_SUSPENDED");
       }
+      if (user.status !== "active") {
+        return errorResponse("Your account is not active.", 403, "ACCOUNT_INACTIVE");
+      }
 
       const isValid = await verifyPassword(password, user.password_hash || "", user.salt || "");
       if (!isValid) {
@@ -169,6 +172,9 @@ export async function handleAuthRoutes(request: Request, env: Env, pathname: str
     if (users[0].status === "suspended") {
       return errorResponse("Your account has been suspended.", 403, "ACCOUNT_SUSPENDED");
     }
+    if (users[0].status !== "active") {
+      return errorResponse("Your account is not active.", 403, "ACCOUNT_INACTIVE");
+    }
 
     const balances = await sql`SELECT * FROM t2m_user_balances WHERE user_id = ${claims.sub} LIMIT 1`;
     const walletCount = await sql`SELECT count(*) as count FROM t2m_user_wallets WHERE user_id = ${claims.sub}`;
@@ -193,13 +199,26 @@ export async function handleAuthRoutes(request: Request, env: Env, pathname: str
   // PUT /api/auth/profile
   if (method === "PUT" && pathname === "/api/auth/profile") {
     const claims = await requireAuth(request, env);
-    const body = (await request.json()) as { nickname?: string; newPassword?: string; currentPassword?: string };
+    let body: { nickname?: string; newPassword?: string; currentPassword?: string };
+    try {
+      const parsed = await request.json();
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return errorResponse("Invalid JSON request body.", 400);
+      }
+      body = parsed as { nickname?: string; newPassword?: string; currentPassword?: string };
+    } catch {
+      return errorResponse("Invalid JSON request body.", 400);
+    }
 
-    if (body.nickname) {
+    if (typeof body.nickname === "string" && body.nickname.trim()) {
       await sql`UPDATE t2m_users SET nickname = ${body.nickname.trim()}, updated_at = NOW() WHERE id = ${claims.sub}`;
     }
 
-    if (body.newPassword) {
+    if (typeof body.newPassword === "string" && body.newPassword.length > 0) {
+      const trimmedNew = body.newPassword.trim();
+      if (trimmedNew.length < 6) {
+        return errorResponse("Password must be at least 6 characters long.", 400);
+      }
       if (!body.currentPassword) {
         return errorResponse("Current password is required to change password.", 400);
       }
@@ -209,7 +228,7 @@ export async function handleAuthRoutes(request: Request, env: Env, pathname: str
       const isValid = await verifyPassword(body.currentPassword, users[0].password_hash || "", users[0].salt || "");
       if (!isValid) return errorResponse("Incorrect current password", 400);
 
-      const { hash, salt } = await hashPassword(body.newPassword);
+      const { hash, salt } = await hashPassword(trimmedNew);
       await sql`UPDATE t2m_users SET password_hash = ${hash}, salt = ${salt}, updated_at = NOW() WHERE id = ${claims.sub}`;
     }
 

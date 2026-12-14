@@ -17,6 +17,7 @@ interface MockUserRow {
 }
 
 let mockUsers: MockUserRow[] = [];
+let mockActiveKeyUsers = new Set<string>();
 
 function setupMockDb() {
   (globalThis as any).__T2M_TEST_PGDB__ = () => {
@@ -25,6 +26,10 @@ function setupMockDb() {
       if (sqlText.includes("FROM t2m_users WHERE id =")) {
         const id = String(values[0] ?? "");
         return mockUsers.filter((u) => u.id === id);
+      }
+      if (sqlText.includes("has_active_key")) {
+        const uid = String(values[0] ?? "");
+        return [{ has_active_key: mockActiveKeyUsers.has(uid), available_balance_usd: 0 }];
       }
       if (sqlText.includes("FROM t2m_provider_keys")) {
         return [];
@@ -52,6 +57,7 @@ describe("P0-11 & P0-4: Fail-Closed JWT_SECRET and Authenticated Gateway", () =>
       { id: "u_active_1", email: "user@token2money.com", role: "user", status: "active" },
       { id: "u_suspended_1", email: "bad@token2money.com", role: "user", status: "suspended" },
     ];
+    mockActiveKeyUsers = new Set(["u_active_1"]);
     setupMockDb();
   });
 

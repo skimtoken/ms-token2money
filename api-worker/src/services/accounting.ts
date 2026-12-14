@@ -42,7 +42,13 @@ export async function getPricingRule(env: Env, provider: string, model: string):
  */
 export async function recordUsageAndReward(env: Env, param: UsageRecordParam) {
   const sql = getDb(env);
-  const { userId, keyId, provider, model, promptTokens, completionTokens, latencyMs, statusCode = 200 } = param;
+  const { userId, keyId, provider, model, latencyMs, statusCode = 200 } = param;
+  const promptTokens = Number.isFinite(param.promptTokens)
+    ? Math.max(0, Math.min(10_000_000, Math.floor(param.promptTokens)))
+    : 0;
+  const completionTokens = Number.isFinite(param.completionTokens)
+    ? Math.max(0, Math.min(10_000_000, Math.floor(param.completionTokens)))
+    : 0;
   const totalTokens = promptTokens + completionTokens;
 
   // Calculate earnings
@@ -70,7 +76,7 @@ export async function recordUsageAndReward(env: Env, param: UsageRecordParam) {
       )
     `;
 
-    // 2. Update provider key stats
+    // 2. Update provider key stats & quota usage
     await sql`
       UPDATE t2m_provider_keys SET
         total_requests = total_requests + 1,
@@ -78,6 +84,11 @@ export async function recordUsageAndReward(env: Env, param: UsageRecordParam) {
         total_completion_tokens = total_completion_tokens + ${completionTokens},
         total_tokens = total_tokens + ${totalTokens},
         total_earned_usd = total_earned_usd + ${earnedUsd},
+        quota_used_usd = quota_used_usd + ${earnedUsd},
+        status = CASE
+          WHEN quota_limit_usd > 0 AND quota_used_usd + ${earnedUsd} >= quota_limit_usd THEN 'exhausted'
+          ELSE status
+        END,
         last_used_at = NOW(),
         updated_at = NOW()
       WHERE id = ${keyId}

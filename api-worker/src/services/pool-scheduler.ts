@@ -1,6 +1,7 @@
 // Key Pool Scheduling & Upstream Dispatcher
 import { getDb } from "../db";
 import { Env, ProviderKey } from "../types";
+import { validateSafeUpstreamBaseUrl } from "../url-safety";
 
 export interface SelectedKey {
   key: ProviderKey;
@@ -13,27 +14,36 @@ export interface SelectedKey {
 export async function selectKeyFromPool(
   env: Env,
   provider: string,
-  model?: string
+  model?: string,
+  excludeKeyIds: string[] = []
 ): Promise<SelectedKey | null> {
   const sql = getDb(env);
+  const excluded = new Set(excludeKeyIds);
 
-  // Fetch candidate active keys
+  // Fetch candidate active keys within configured USD quota
   const keys = (await sql`
     SELECT * FROM t2m_provider_keys
     WHERE provider = ${provider}
       AND status = 'active'
+      AND (quota_limit_usd <= 0 OR quota_used_usd < quota_limit_usd)
     ORDER BY (total_requests / GREATEST(weight, 1)) ASC, last_used_at ASC NULLS FIRST
     LIMIT 10
   `) as unknown as ProviderKey[];
 
-  if (keys.length === 0) {
+  const eligibleKeys = keys.filter(
+    (k) =>
+      !excluded.has(k.id) &&
+      !(Number(k.quota_limit_usd) > 0 && Number(k.quota_used_usd) >= Number(k.quota_limit_usd))
+  );
+
+  if (eligibleKeys.length === 0) {
     return null;
   }
 
   // If model is specified, filter by supported models if configured
-  let candidates = keys;
+  let candidates = eligibleKeys;
   if (model) {
-    const matched = keys.filter((k) => {
+    const matched = eligibleKeys.filter((k) => {
       if (!k.models_supported || !Array.isArray(k.models_supported) || k.models_supported.length === 0) {
         return true; // Supports all models by default
       }
@@ -96,21 +106,30 @@ export async function testProviderKey(
 ): Promise<{ ok: boolean; message: string; models?: string[]; latencyMs?: number }> {
   const startTime = Date.now();
   try {
-    if (provider === "openai" || provider === "deepseek" || provider === "groq" || provider === "openrouter") {
+    if (
+      provider === "openai" ||
+      provider === "deepseek" ||
+      provider === "groq" ||
+      provider === "openrouter" ||
+      provider === "custom"
+    ) {
       let baseUrl = customBaseUrl?.trim() || "";
       if (!baseUrl) {
         if (provider === "openai") baseUrl = "https://api.openai.com/v1";
         else if (provider === "deepseek") baseUrl = "https://api.deepseek.com/v1";
         else if (provider === "groq") baseUrl = "https://api.groq.com/openai/v1";
         else if (provider === "openrouter") baseUrl = "https://openrouter.ai/api/v1";
+        else return { ok: false, message: "Custom provider requires an HTTPS base_url" };
+      } else {
+        baseUrl = validateSafeUpstreamBaseUrl(baseUrl);
       }
-      baseUrl = baseUrl.replace(/\/$/, "");
 
       const res = await fetch(`${baseUrl}/models`, {
         headers: {
           Authorization: `Bearer ${apiKey.trim()}`,
           "User-Agent": "token2money/1.0",
         },
+        redirect: "manual",
       });
 
       const latencyMs = Date.now() - startTime;
@@ -125,7 +144,9 @@ export async function testProviderKey(
     }
 
     if (provider === "anthropic") {
-      const baseUrl = (customBaseUrl?.trim() || "https://api.anthropic.com").replace(/\/$/, "");
+      const baseUrl = customBaseUrl?.trim()
+        ? validateSafeUpstreamBaseUrl(customBaseUrl)
+        : "https://api.anthropic.com";
       const res = await fetch(`${baseUrl}/v1/messages`, {
         method: "POST",
         headers: {
@@ -138,6 +159,7 @@ export async function testProviderKey(
           max_tokens: 1,
           messages: [{ role: "user", content: "ping" }],
         }),
+        redirect: "manual",
       });
 
       const latencyMs = Date.now() - startTime;
@@ -149,8 +171,8 @@ export async function testProviderKey(
     }
 
     if (provider === "gemini") {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey.trim()}`;
-      const res = await fetch(url);
+      const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey.trim())}`;
+      const res = await fetch(url, { redirect: "manual" });
       const latencyMs = Date.now() - startTime;
       if (!res.ok) {
         const text = await res.text();
@@ -161,7 +183,7 @@ export async function testProviderKey(
       return { ok: true, message: "Valid & verified", models: models.slice(0, 20), latencyMs };
     }
 
-    return { ok: true, message: "Custom key saved", latencyMs: 0 };
+    return { ok: false, message: `Unsupported provider: ${provider}`, latencyMs: 0 };
   } catch (err) {
     return { ok: false, message: (err as Error).message || "Connection timeout" };
   }

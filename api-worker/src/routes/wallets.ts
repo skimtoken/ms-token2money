@@ -36,13 +36,18 @@ export async function handleWalletRoutes(
 
   // POST /api/wallets
   if (method === "POST" && pathname === "/api/wallets") {
-    const body = (await request.json()) as {
+    let body: {
       network?: string;
       address?: string;
       memo?: string;
       label?: string;
       is_primary?: boolean;
     };
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      return errorResponse("Invalid JSON request body.", 400);
+    }
 
     const network = body.network?.trim().toUpperCase();
     const address = body.address?.trim();
@@ -86,8 +91,16 @@ export async function handleWalletRoutes(
   }
 
   // POST /api/wallets/:id/set-primary
-  if (method === "POST" && pathname.match(/^\/api\/wallets\/[^\/]+\/set-primary$/)) {
-    const id = pathname.split("/")[3];
+  const primaryMatch = pathname.match(/^\/api\/wallets\/([^/]+)\/set-primary$/);
+  if (method === "POST" && primaryMatch) {
+    const id = primaryMatch[1];
+    const owned = await sql`
+      SELECT id FROM t2m_user_wallets WHERE id = ${id} AND user_id = ${claims.sub} LIMIT 1
+    `;
+    if (owned.length === 0) {
+      return errorResponse("Wallet not found", 404);
+    }
+
     await sql`UPDATE t2m_user_wallets SET is_primary = FALSE WHERE user_id = ${claims.sub}`;
     const res = await sql`
       UPDATE t2m_user_wallets SET is_primary = TRUE, updated_at = NOW()
@@ -95,21 +108,18 @@ export async function handleWalletRoutes(
       RETURNING *
     `;
 
-    if (res.length === 0) {
-      return errorResponse("Wallet not found", 404);
-    }
-
     return okResponse({ wallet: res[0] });
   }
 
   // DELETE /api/wallets/:id
-  if (method === "DELETE" && pathname.startsWith("/api/wallets/")) {
-    const id = pathname.split("/")[3];
-    
-    // Check pending payouts
+  const deleteMatch = pathname.match(/^\/api\/wallets\/([^/]+)$/);
+  if (method === "DELETE" && deleteMatch) {
+    const id = deleteMatch[1];
+
+    // Check pending payouts (scoped to caller to avoid IDOR oracle)
     const pending = await sql`
       SELECT id FROM t2m_payout_requests
-      WHERE wallet_id = ${id} AND status IN ('pending', 'processing')
+      WHERE wallet_id = ${id} AND user_id = ${claims.sub} AND status IN ('pending', 'processing')
       LIMIT 1
     `;
     if (pending.length > 0) {
